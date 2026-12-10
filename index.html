@@ -39,9 +39,16 @@ function startGame() { initAudio(); if (state !== 'play') { reset(); noteIndex =
 // ---------- SOUND (made with code, no sound files needed) ----------
 let audio = null, muted = false, musicTimer = null, noteIndex = 0;
 function initAudio() {
+  // Ask iPhones to play game sound like music, even when the ring/silent switch is on
+  if (navigator.audioSession) { try { navigator.audioSession.type = 'playback'; } catch (e) {} }
   if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
-  if (audio.state === 'suspended') audio.resume();
+  if (audio.state !== 'running') audio.resume();
+  // Play a tiny silent sound: phones only "unlock" audio after it plays during a tap
+  const b = audio.createBuffer(1, 1, 22050), src = audio.createBufferSource();
+  src.buffer = b; src.connect(audio.destination); src.start(0);
 }
+// Phones allow sound to start only on a finished tap, so unlock on these too
+['touchend', 'click', 'keydown'].forEach(ev => addEventListener(ev, initAudio));
 function beep(freq, dur, type = 'square', vol = 0.15, when = 0) {
   if (!audio || muted) return;
   const t = audio.currentTime + when, o = audio.createOscillator(), g = audio.createGain();
@@ -49,7 +56,7 @@ function beep(freq, dur, type = 'square', vol = 0.15, when = 0) {
   g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
   o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + dur);
 }
-function sfxCatch() { beep(880, 0.1, 'triangle', 0.2); beep(1320, 0.15, 'triangle', 0.2, 0.08); }
+function sfxCatch() { beep(880, 0.1, 'triangle', 0.3); beep(1320, 0.15, 'triangle', 0.3, 0.08); }
 function sfxHit() { beep(160, 0.3, 'sawtooth', 0.15); beep(110, 0.3, 'sawtooth', 0.15, 0.1); }
 function sfxOver() { [523, 392, 330, 262].forEach((f, i) => beep(f, 0.35, 'triangle', 0.2, i * 0.2)); }
 // Jingle Bells (a public-domain song): [note pitch, length in beats]
@@ -60,7 +67,7 @@ function playMusic() {
   clearTimeout(musicTimer);
   if (state !== 'play') return;
   const [f, beats] = SONG[noteIndex % SONG.length];
-  beep(f * 2, beats * 0.22, 'triangle', 0.06);
+  beep(f * 2, beats * 0.22, 'triangle', 0.12);
   noteIndex++;
   musicTimer = setTimeout(playMusic, beats * 250);
 }
@@ -179,6 +186,7 @@ function loop() {
     text('Dodge the coal ⚫', W / 2, 325, 22);
     text('Move with mouse, finger, or ← →', W / 2, 370, 18);
     text('Tap 🔊 to turn sound on or off', W / 2, 400, 16);
+    text('v2 with sound', W / 2, 600, 12, '#9ab');
     text('Tap or press Space to start!', W / 2, 440, 24, '#8ef');
   } else if (state === 'over') {
     overlay();

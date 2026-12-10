@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Santa's Present Catch</title>
+<style>
+  body { margin:0; background:#0b1d3a; display:flex; justify-content:center; align-items:center; height:100vh; }
+  canvas { background:linear-gradient(#0b1d3a,#2a4d8f); border-radius:16px; box-shadow:0 0 30px #000;
+           max-width:100vw; max-height:100vh; touch-action:none; }
+</style>
+</head>
+<body>
+<canvas id="game" width="480" height="640"></canvas>
+<script>
+// ---------- SETUP ----------
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const COLORS = ['#e63946', '#2a9d8f', '#f4a261', '#9b5de5', '#ffd166'];
+
+let santa = { x: W / 2, y: H - 70, w: 70 };
+let items = [], pops = [], keys = {};
+let score = 0, best = 0, lives = 3, speed = 2, spawnTimer = 0, flash = 0;
+let state = 'start'; // 'start', 'play' or 'over'
+
+// Falling snowflakes in the background
+const snow = Array.from({ length: 80 }, () => ({
+  x: Math.random() * W, y: Math.random() * H, r: Math.random() * 2.5 + 1, s: Math.random() + 0.5
+}));
+
+function reset() {
+  items = []; pops = [];
+  score = 0; lives = 3; speed = 2; spawnTimer = 0;
+  state = 'play';
+}
+function startGame() { if (state !== 'play') reset(); }
+
+// ---------- CONTROLS (keyboard, mouse, touch) ----------
+addEventListener('keydown', e => { keys[e.key] = true; if (e.key === ' ') startGame(); });
+addEventListener('keyup', e => { keys[e.key] = false; });
+function pointerMove(e) {
+  const rect = canvas.getBoundingClientRect();
+  const cx = e.touches ? e.touches[0].clientX : e.clientX;
+  santa.x = (cx - rect.left) * (W / rect.width);
+}
+canvas.addEventListener('mousemove', pointerMove);
+canvas.addEventListener('mousedown', startGame);
+canvas.addEventListener('touchmove', e => { e.preventDefault(); pointerMove(e); }, { passive: false });
+canvas.addEventListener('touchstart', e => { pointerMove(e); startGame(); }, { passive: true });
+
+// ---------- GAME RULES ----------
+function update() {
+  if (keys['ArrowLeft']) santa.x -= 7;
+  if (keys['ArrowRight']) santa.x += 7;
+  santa.x = Math.max(santa.w / 2, Math.min(W - santa.w / 2, santa.x));
+
+  // Drop a new present or lump of coal every so often
+  if (--spawnTimer <= 0) {
+    const bad = Math.random() < 0.25 + Math.min(score, 40) / 200; // more coal as you improve
+    items.push({ x: 30 + Math.random() * (W - 60), y: -30, size: 34, bad,
+                 color: COLORS[Math.floor(Math.random() * COLORS.length)], vy: speed + Math.random() * 1.5 });
+    spawnTimer = Math.max(20, 60 - score);
+  }
+
+  for (const it of items) {
+    it.y += it.vy;
+    // Did Santa's sleigh touch it?
+    if (Math.abs(it.x - santa.x) < santa.w / 2 + it.size / 2 - 8 &&
+        Math.abs(it.y - (santa.y - 15)) < 35 + it.size / 2 - 8) {
+      it.hit = true;
+      if (it.bad) { lives--; flash = 15; }
+      else { score++; speed = 2 + score * 0.08; pops.push({ x: it.x, y: it.y, t: 30 }); }
+    }
+    if (it.y > H + 40) it.gone = true;
+  }
+  items = items.filter(it => !it.hit && !it.gone);
+  if (lives <= 0) { state = 'over'; best = Math.max(best, score); }
+}
+
+// ---------- DRAWING ----------
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath(); ctx.fill();
+}
+function circle(x, y, r, color) { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); }
+function text(t, x, y, size, color = '#fff') {
+  ctx.fillStyle = color; ctx.textAlign = 'center';
+  ctx.font = `bold ${size}px "Comic Sans MS", "Trebuchet MS", sans-serif`;
+  ctx.fillText(t, x, y);
+}
+function drawSnow() {
+  for (const f of snow) {
+    f.y += f.s; f.x += Math.sin(f.y / 30) * 0.3;
+    if (f.y > H) { f.y = -5; f.x = Math.random() * W; }
+    circle(f.x, f.y, f.r, '#fff');
+  }
+}
+function drawGround() { ctx.fillStyle = '#f1f6ff'; ctx.beginPath(); ctx.ellipse(W / 2, H + 20, W, 50, 0, 0, Math.PI * 2); ctx.fill(); }
+function drawSanta(x, y) {
+  ctx.fillStyle = '#c1121f'; roundRect(x - 35, y - 5, 70, 28, 10);           // sleigh
+  ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 4; ctx.beginPath();           // runner
+  ctx.moveTo(x - 40, y + 30); ctx.lineTo(x + 38, y + 30); ctx.quadraticCurveTo(x + 50, y + 30, x + 46, y + 20); ctx.stroke();
+  circle(x, y - 12, 16, '#e63946');                                          // body
+  circle(x, y - 34, 11, '#ffd6b8');                                          // face
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x, y - 30, 10, 0, Math.PI); ctx.fill(); // beard
+  ctx.fillStyle = '#e63946'; ctx.beginPath();                                // hat
+  ctx.moveTo(x - 11, y - 41); ctx.lineTo(x + 11, y - 41); ctx.lineTo(x + 16, y - 57); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.fillRect(x - 12, y - 44, 24, 5); circle(x + 16, y - 57, 4, '#fff');
+  ctx.fillStyle = '#000'; ctx.fillRect(x - 5, y - 37, 2, 2); ctx.fillRect(x + 3, y - 37, 2, 2); // eyes
+}
+function drawPresent(it) {
+  const s = it.size, x = it.x - s / 2, y = it.y - s / 2;
+  ctx.fillStyle = it.color; ctx.fillRect(x, y, s, s);
+  ctx.fillStyle = '#fff'; ctx.fillRect(it.x - 3, y, 6, s); ctx.fillRect(x, it.y - 3, s, 6); // ribbon
+  ctx.beginPath(); ctx.ellipse(it.x - 7, y - 4, 7, 4, -0.5, 0, Math.PI * 2); ctx.fill();     // bow
+  ctx.beginPath(); ctx.ellipse(it.x + 7, y - 4, 7, 4, 0.5, 0, Math.PI * 2); ctx.fill();
+}
+function drawCoal(it) { circle(it.x, it.y, it.size / 2, '#2b2d42'); circle(it.x - 5, it.y - 5, 4, '#555b6e'); }
+function overlay() { ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, H); }
+
+// ---------- MAIN LOOP (runs about 60 times a second) ----------
+function loop() {
+  ctx.clearRect(0, 0, W, H);
+  drawSnow(); drawGround();
+  if (state === 'play') update();
+  items.forEach(it => it.bad ? drawCoal(it) : drawPresent(it));
+  drawSanta(santa.x, santa.y);
+  pops.forEach(p => { text('+1', p.x, p.y - (30 - p.t), 22, '#ffd166'); p.t--; });
+  pops = pops.filter(p => p.t > 0);
+  if (flash > 0) { ctx.fillStyle = `rgba(255,0,0,${flash / 40})`; ctx.fillRect(0, 0, W, H); flash--; }
+
+  text('🎁 ' + score, 60, 40, 26);
+  text('❤️'.repeat(Math.max(lives, 0)), W - 70, 40, 24);
+
+  if (state === 'start') {
+    overlay();
+    text("Santa's Present Catch", W / 2, 220, 34, '#ffd166');
+    text('Catch the presents 🎁', W / 2, 290, 22);
+    text('Dodge the coal ⚫', W / 2, 325, 22);
+    text('Move with mouse, finger, or ← →', W / 2, 370, 18);
+    text('Tap or press Space to start!', W / 2, 440, 24, '#8ef');
+  } else if (state === 'over') {
+    overlay();
+    text('Game Over!', W / 2, 240, 40, '#ffd166');
+    text('You caught ' + score + ' presents!', W / 2, 300, 24);
+    text('Best: ' + best, W / 2, 340, 22);
+    text('Tap or press Space to play again', W / 2, 420, 20, '#8ef');
+  }
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Santa's Present Catch</title>
+<title>Mouse Secrets presents: Santa's Present Catch</title>
 <style>
   body { margin:0; background:#0b1d3a; display:flex; justify-content:center; align-items:center; height:100vh; }
   canvas { background:linear-gradient(#0b1d3a,#2a4d8f); border-radius:16px; box-shadow:0 0 30px #000;
@@ -13,16 +13,32 @@
 <body>
 <canvas id="game" width="480" height="640"></canvas>
 <script>
+// =====================================================================
+//  MOUSE SECRETS presents: SANTA'S PRESENT CATCH  (version 1.5)
+// =====================================================================
+
 // ---------- SETUP ----------
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const W = canvas.width, H = canvas.height;
-const COLORS = ['#e63946', '#2a9d8f', '#f4a261', '#9b5de5', '#ffd166'];
+const COLORS = ['#e63946', '#2a9d8f', '#f4a261', '#9b5de5', '#ffd166', '#4cc9f0', '#f72585'];
+// Short "live shopping find" names that get printed on the gift boxes
+const LABELS = ['Mug', 'Ears', 'Plush', 'Tee', 'Pin', 'Bag', 'Cup'];
 
 let santa = { x: W / 2, y: H - 70, w: 70 };
-let items = [], pops = [], keys = {};
+let items = [], pops = [], sparks = [], keys = {};
 let score = 0, best = 0, lives = 3, speed = 2, spawnTimer = 0, flash = 0;
 let state = 'start'; // 'start', 'play' or 'over'
+let tick = 0, frame = 0;           // tick = game steps, frame = screen redraws (for animations)
+
+// Power-up timers (counted in game steps, 60 steps = 1 second)
+let boost = 0;        // Rudolph speed boost time left
+let doubleTime = 0;   // 2x points time left
+let shield = false;   // snowball shield ready?
+const BOOST_TIME = 420, DOUBLE_TIME = 480; // 7 seconds and 8 seconds
+
+// The Grinch (null when he is not on screen)
+let grinch = null, grinchTimer = 900, grinchWarn = 0; // first visit after ~15 seconds
 
 // Falling snowflakes in the background
 const snow = Array.from({ length: 80 }, () => ({
@@ -30,8 +46,10 @@ const snow = Array.from({ length: 80 }, () => ({
 }));
 
 function reset() {
-  items = []; pops = [];
+  items = []; pops = []; sparks = [];
   score = 0; lives = 3; speed = 2; spawnTimer = 0;
+  boost = 0; doubleTime = 0; shield = false;
+  grinch = null; grinchTimer = 900; grinchWarn = 0;
   state = 'play';
 }
 function startGame() { initAudio(); if (state !== 'play') { reset(); noteIndex = 0; playMusic(); } }
@@ -59,6 +77,13 @@ function beep(freq, dur, type = 'square', vol = 0.15, when = 0) {
 function sfxCatch() { beep(880, 0.1, 'triangle', 0.3); beep(1320, 0.15, 'triangle', 0.3, 0.08); }
 function sfxHit() { beep(160, 0.3, 'sawtooth', 0.15); beep(110, 0.3, 'sawtooth', 0.15, 0.1); }
 function sfxOver() { [523, 392, 330, 262].forEach((f, i) => beep(f, 0.35, 'triangle', 0.2, i * 0.2)); }
+// New in v1.5 sounds
+function sfxZoom() { [392, 523, 659, 784, 1047].forEach((f, i) => beep(f, 0.12, 'triangle', 0.25, i * 0.06)); } // Rudolph: fast rising notes
+function sfxShield() { beep(600, 0.12, 'sine', 0.3); beep(900, 0.25, 'sine', 0.3, 0.07); }                      // snowball: soft "bloop"
+function sfxDouble() { beep(660, 0.1, 'square', 0.12); beep(990, 0.1, 'square', 0.12, 0.09); beep(1320, 0.2, 'square', 0.12, 0.18); }
+function sfxSanta() { [220, 220, 220].forEach((f, i) => beep(f, 0.18, 'triangle', 0.3, i * 0.2)); beep(880, 0.4, 'triangle', 0.3, 0.65); } // "Ho! Ho! Ho!"
+function sfxGrinch() { beep(140, 0.25, 'sawtooth', 0.12); beep(120, 0.3, 'sawtooth', 0.12, 0.25); }               // grumbly arrival
+function sfxSteal() { beep(500, 0.08, 'square', 0.12); beep(330, 0.15, 'square', 0.12, 0.07); }                  // gift snatched
 // Jingle Bells (a public-domain song): [note pitch, length in beats]
 const C = 262, D = 294, E = 330, F = 349, G = 392;
 const SONG = [[E,1],[E,1],[E,2],[E,1],[E,1],[E,2],[E,1],[G,1],[C,1.5],[D,.5],[E,4],
@@ -80,7 +105,7 @@ function handleTap(e) {
 }
 
 // ---------- CONTROLS (keyboard, mouse, touch) ----------
-addEventListener('keydown', e => { keys[e.key] = true; if (e.key === ' ') startGame(); if (e.key === 'm') muted = !muted; });
+addEventListener('keydown', e => { keys[e.key] = true; if (e.key === ' ') startGame(); if (e.key === 'm' || e.key === 'M') muted = !muted; });
 addEventListener('keyup', e => { keys[e.key] = false; });
 function pointerMove(e) {
   const rect = canvas.getBoundingClientRect();
@@ -93,32 +118,142 @@ canvas.addEventListener('touchmove', e => { e.preventDefault(); pointerMove(e); 
 canvas.addEventListener('touchstart', e => { pointerMove(e); handleTap(e); }, { passive: true });
 
 // ---------- GAME RULES ----------
-function update() {
-  if (keys['ArrowLeft']) santa.x -= 7;
-  if (keys['ArrowRight']) santa.x += 7;
-  santa.x = Math.max(santa.w / 2, Math.min(W - santa.w / 2, santa.x));
+const GRINCH_Y = 478; // how high above the ground the Grinch floats while he chases
 
-  // Drop a new present or lump of coal every so often
-  if (--spawnTimer <= 0) {
-    const bad = Math.random() < 0.25 + Math.min(score, 40) / 200; // more coal as you improve
-    items.push({ x: 30 + Math.random() * (W - 60), y: -30, size: 34, bad,
-                 color: COLORS[Math.floor(Math.random() * COLORS.length)], vy: speed + Math.random() * 1.5 });
-    spawnTimer = Math.max(20, 60 - score);
+function pop(x, y, txt, color = '#ffd166', size = 22) { pops.push({ x, y, t: 36, max: 36, txt, color, size }); }
+
+// Lose a heart, unless the snowball shield is up (then the shield pops instead)
+function hurt(x, y) {
+  if (shield) { shield = false; sfxShield(); pop(x, y - 20, 'Blocked!', '#9bf', 24); sparkBurst(santa.x, santa.y - 20, '#cfeaff', 14); return false; }
+  lives--; flash = 15; sfxHit(); return true;
+}
+function sparkBurst(x, y, color, n) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2, v = 1.5 + Math.random() * 3.5;
+    sparks.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 1, t: 40, color });
   }
+}
+
+// Make a new falling thing. Normally it's picked at random.
+function spawnItem(force) {
+  let type = force;
+  if (!type) {
+    const r = Math.random();
+    const coalChance = 0.22 + Math.min(score, 40) / 250;       // a little more coal as you improve
+    if (r < 0.03) type = 'santa';                              // rare bonus
+    else if (r < 0.08) type = 'rudolph';
+    else if (r < 0.13) type = shield ? 'gift' : 'snow';        // no need for a 2nd shield
+    else if (r < 0.18) type = 'double';
+    else type = Math.random() < coalChance / 0.82 ? 'coal' : 'gift';
+  }
+  const it = { type, x: 30 + Math.random() * (W - 60), y: -30, size: type === 'gift' ? 42 : 38,
+               vy: (speed + Math.random() * 1.2) * (type === 'gift' || type === 'coal' ? 1 : 0.85) };
+  if (type === 'gift') {
+    it.color = COLORS[Math.floor(Math.random() * COLORS.length)];
+    const k = Math.random();
+    it.tag = k < 0.5 ? 'label' : k < 0.75 ? 'ms' : 'star';     // what's printed on the box
+    it.label = LABELS[Math.floor(Math.random() * LABELS.length)];
+  }
+  items.push(it);
+}
+
+// What happens when the sleigh catches something
+function collect(it) {
+  const mult = doubleTime > 0 ? 2 : 1;
+  switch (it.type) {
+    case 'gift':    score += mult; sfxCatch(); pop(it.x, it.y, '+' + mult, doubleTime > 0 ? '#ff9f1c' : '#ffd166'); break;
+    case 'coal':    hurt(it.x, it.y); break;
+    case 'rudolph': boost = BOOST_TIME; sfxZoom(); pop(it.x, it.y, 'ZOOM!', '#ff6b6b', 26); sparkBurst(it.x, it.y, '#ff4d4d', 14); break;
+    case 'snow':    shield = true; sfxShield(); pop(it.x, it.y, 'Shield!', '#9bf', 26); sparkBurst(it.x, it.y, '#cfeaff', 14); break;
+    case 'double':  doubleTime = DOUBLE_TIME; sfxDouble(); pop(it.x, it.y, '2x POINTS!', '#ff9f1c', 26); sparkBurst(it.x, it.y, '#ffd166', 14); break;
+    case 'santa':   score += 5 * mult; sfxSanta(); pop(it.x, it.y, '+' + 5 * mult, '#ff4d6d', 34); pop(it.x, it.y - 32, 'HO HO HO!', '#ffd166', 20);
+                    sparkBurst(it.x, it.y, '#ffd166', 24); sparkBurst(it.x, it.y, '#e63946', 16); sparkBurst(it.x, it.y, '#fff', 10); break;
+  }
+}
+
+// The Grinch: slides in from a side, floats after the sleigh, and snatches gifts just above it
+function startGrinch() {
+  const dir = Math.random() < 0.5 ? 1 : -1; // 1 = comes in from the left
+  grinch = { x: dir > 0 ? -50 : W + 50, y: GRINCH_Y, dir, phase: 'in', t: 0 };
+  grinchWarn = 120; sfxGrinch();
+}
+function updateGrinch() {
+  if (!grinch) {
+    if (--grinchTimer <= 0) startGrinch();
+    return;
+  }
+  const g = grinch; g.t++;
+  g.y = GRINCH_Y + Math.sin(g.t / 12) * 6;
+  if (g.phase === 'in') {                       // slide onto the screen
+    g.x += g.dir * 3;
+    if (g.x > 50 && g.x < W - 50) { g.phase = 'chase'; g.t = 0; }
+  } else if (g.phase === 'chase') {             // follow the sleigh slowly (the sleigh is always faster)
+    const follow = 1.2 + Math.min(score, 40) * 0.015;
+    g.x += Math.max(-follow, Math.min(follow, santa.x - g.x));
+    if (g.t > 420) { g.phase = 'out'; g.dir = g.x < W / 2 ? -1 : 1; } // after ~7 seconds he gives up
+  } else {                                      // 'out': stomp away
+    g.x += g.dir * 4;
+    if (g.x < -70 || g.x > W + 70) { grinch = null; grinchTimer = 1200 + Math.random() * 600; return; } // back in 20 to 30 s
+  }
+  if (g.phase === 'chase') {
+    // Touching the Grinch: lose a heart (or pop the shield), and he runs off
+    if (Math.abs(g.x - santa.x) < 48 && Math.abs(g.y - (santa.y - 20)) < 84) {
+      hurt(santa.x, santa.y - 40);
+      g.phase = 'out'; g.dir = g.x < santa.x ? -1 : 1;
+    }
+  }
+}
+
+function update() {
+  tick++;
+  const sp = boost > 0 ? 11 : 7;                                  // Rudolph = faster keyboard movement
+  if (keys['ArrowLeft']) santa.x -= sp;
+  if (keys['ArrowRight']) santa.x += sp;
+  const catchW = santa.w * (boost > 0 ? 1.4 : 1);                 // Rudolph = wider catching area too
+  santa.x = Math.max(santa.w / 2, Math.min(W - santa.w / 2, santa.x));
+  if (boost > 0) boost--;
+  if (doubleTime > 0) doubleTime--;
+  speed = Math.min(5.2, 2 + score * 0.07);                        // speeds up, but never gets crazy
+
+  // Drop something new every so often
+  if (--spawnTimer <= 0) { spawnItem(); spawnTimer = Math.max(26, 60 - score); }
+  updateGrinch();
 
   for (const it of items) {
+    if (it.stolen) {                                              // gift being snatched: fly to the Grinch and shrink
+      it.stolen--; it.size *= 0.9;
+      if (grinch) { it.x += (grinch.x - it.x) * 0.3; it.y += (grinch.y - it.y) * 0.3; }
+      if (it.stolen <= 0) it.gone = true;
+      continue;
+    }
     it.y += it.vy;
+    // The Grinch snatches gifts that float into his reach
+    if (grinch && grinch.phase !== 'out' && it.type === 'gift' &&
+        Math.abs(it.x - grinch.x) < 42 && Math.abs(it.y - grinch.y) < 38) {
+      it.stolen = 10; sfxSteal(); pop(it.x, it.y - 10, 'Stolen!', '#7bd44a', 20);
+      continue;
+    }
     // Did Santa's sleigh touch it?
-    if (Math.abs(it.x - santa.x) < santa.w / 2 + it.size / 2 - 8 &&
+    if (Math.abs(it.x - santa.x) < catchW / 2 + it.size / 2 - 8 &&
         Math.abs(it.y - (santa.y - 15)) < 35 + it.size / 2 - 8) {
-      it.hit = true;
-      if (it.bad) { lives--; flash = 15; sfxHit(); }
-      else { score++; sfxCatch(); speed = 2 + score * 0.08; pops.push({ x: it.x, y: it.y, t: 30 }); }
+      it.hit = true; collect(it);
     }
     if (it.y > H + 40) it.gone = true;
   }
   items = items.filter(it => !it.hit && !it.gone);
   if (lives <= 0) { state = 'over'; best = Math.max(best, score); sfxOver(); }
+}
+
+// Things that keep moving on every screen (snow, floating "+1" texts, sparkles)
+function stepEffects() {
+  for (const f of snow) {
+    f.y += f.s; f.x += Math.sin(f.y / 30) * 0.3;
+    if (f.y > H) { f.y = -5; f.x = Math.random() * W; }
+  }
+  pops.forEach(p => p.t--); pops = pops.filter(p => p.t > 0);
+  sparks.forEach(s => { s.x += s.vx; s.y += s.vy; s.vy += 0.1; s.t--; }); sparks = sparks.filter(s => s.t > 0);
+  if (flash > 0) flash--;
+  if (grinchWarn > 0) grinchWarn--;
 }
 
 // ---------- DRAWING ----------
@@ -129,20 +264,34 @@ function roundRect(x, y, w, h, r) {
   ctx.closePath(); ctx.fill();
 }
 function circle(x, y, r, color) { ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); }
-function text(t, x, y, size, color = '#fff') {
-  ctx.fillStyle = color; ctx.textAlign = 'center';
+function text(t, x, y, size, color = '#fff', align = 'center') {
+  ctx.fillStyle = color; ctx.textAlign = align;
   ctx.font = `bold ${size}px "Comic Sans MS", "Trebuchet MS", sans-serif`;
   ctx.fillText(t, x, y);
 }
-function drawSnow() {
-  for (const f of snow) {
-    f.y += f.s; f.x += Math.sin(f.y / 30) * 0.3;
-    if (f.y > H) { f.y = -5; f.x = Math.random() * W; }
-    circle(f.x, f.y, f.r, '#fff');
-  }
+// A four-pointed sparkle star (the Mouse Secrets sparkle)
+function sparkle(x, y, r, color) {
+  ctx.fillStyle = color; ctx.beginPath();
+  for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4, d = i % 2 ? r * 0.3 : r; ctx.lineTo(x + Math.cos(a) * d, y + Math.sin(a) * d); }
+  ctx.closePath(); ctx.fill();
 }
+// Draw something at (x, y) at a chosen size (s = 1 is normal) - used for icons too
+function placed(x, y, s, fn) { ctx.save(); ctx.translate(x, y); ctx.scale(s, s); fn(); ctx.restore(); }
+function fuzzy(cx, cy, r, color, spikes = 16) { // a furry-edged circle
+  ctx.fillStyle = color; ctx.beginPath();
+  for (let i = 0; i < spikes * 2; i++) { const a = i * Math.PI / spikes, d = i % 2 ? r : r + 4; ctx.lineTo(cx + Math.cos(a) * d, cy + Math.sin(a) * d); }
+  ctx.closePath(); ctx.fill();
+}
+
+function drawSnow() { for (const f of snow) circle(f.x, f.y, f.r, '#fff'); }
 function drawGround() { ctx.fillStyle = '#f1f6ff'; ctx.beginPath(); ctx.ellipse(W / 2, H + 20, W, 50, 0, 0, Math.PI * 2); ctx.fill(); }
+
 function drawSanta(x, y) {
+  if (boost > 0) { // Rudolph boost: glowing red nose and speed lines
+    ctx.save(); ctx.shadowColor = '#f00'; ctx.shadowBlur = 18; circle(x + 46, y + 8, 7 + Math.sin(frame / 4), '#ff2a2a'); ctx.restore();
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 3;
+    for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.moveTo(x - 46 - i * 8, y + 2 + i * 9); ctx.lineTo(x - 70 - i * 8, y + 2 + i * 9); ctx.stroke(); }
+  }
   ctx.fillStyle = '#c1121f'; roundRect(x - 35, y - 5, 70, 28, 10);           // sleigh
   ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 4; ctx.beginPath();           // runner
   ctx.moveTo(x - 40, y + 30); ctx.lineTo(x + 38, y + 30); ctx.quadraticCurveTo(x + 50, y + 30, x + 46, y + 20); ctx.stroke();
@@ -153,51 +302,198 @@ function drawSanta(x, y) {
   ctx.moveTo(x - 11, y - 41); ctx.lineTo(x + 11, y - 41); ctx.lineTo(x + 16, y - 57); ctx.closePath(); ctx.fill();
   ctx.fillStyle = '#fff'; ctx.fillRect(x - 12, y - 44, 24, 5); circle(x + 16, y - 57, 4, '#fff');
   ctx.fillStyle = '#000'; ctx.fillRect(x - 5, y - 37, 2, 2); ctx.fillRect(x + 3, y - 37, 2, 2); // eyes
+  ctx.fillStyle = '#e63946'; ctx.fillRect(x - 2, y - 33, 4, 3);              // nose
+  if (doubleTime > 0) { // gold "2x" badge on the sleigh
+    circle(x - 44, y - 36, 14, '#ffd166'); ctx.strokeStyle = '#ff9f1c'; ctx.lineWidth = 3; ctx.stroke();
+    text('2x', x - 44, y - 31, 15, '#9d0208'); sparkle(x - 56, y - 50, 7 + Math.sin(frame / 5) * 2, '#fff');
+  }
+  if (shield) { // snowball shield bubble
+    ctx.fillStyle = 'rgba(190,230,255,0.28)'; ctx.strokeStyle = 'rgba(220,245,255,0.9)'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(x, y - 18, 56 + Math.sin(frame / 8) * 2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.7)'; ctx.beginPath(); ctx.ellipse(x - 26, y - 52, 9, 5, -0.7, 0, Math.PI * 2); ctx.fill();
+  }
 }
-function drawPresent(it) {
-  const s = it.size, x = it.x - s / 2, y = it.y - s / 2;
-  ctx.fillStyle = it.color; ctx.fillRect(x, y, s, s);
-  ctx.fillStyle = '#fff'; ctx.fillRect(it.x - 3, y, 6, s); ctx.fillRect(x, it.y - 3, s, 6); // ribbon
-  ctx.beginPath(); ctx.ellipse(it.x - 7, y - 4, 7, 4, -0.5, 0, Math.PI * 2); ctx.fill();     // bow
-  ctx.beginPath(); ctx.ellipse(it.x + 7, y - 4, 7, 4, 0.5, 0, Math.PI * 2); ctx.fill();
+
+// A Mouse Secrets gift box. Some say "MS", some have a star tag, some name a live-shopping find.
+function drawGift(g, x, y, s = 1) {
+  placed(x, y, s, () => {
+    const z = g.size, h = z / 2;
+    ctx.fillStyle = g.color; ctx.fillRect(-h, -h, z, z);
+    ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.fillRect(-3, -h, 6, z);                   // ribbon
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.ellipse(-7, -h - 4, 8, 5, -0.5, 0, Math.PI * 2); ctx.fill();       // bow
+    ctx.beginPath(); ctx.ellipse(7, -h - 4, 8, 5, 0.5, 0, Math.PI * 2); ctx.fill();
+    circle(0, -h - 3, 3, '#ffd166');
+    if (g.tag === 'label') {
+      ctx.fillStyle = '#fff'; roundRect(-h + 3, 2, z - 6, 14, 4);                           // white name tag
+      text(g.label, 0, 13, 11, '#1d3557');
+    } else if (g.tag === 'ms') {
+      circle(0, 8, 10, '#ffd166'); text('MS', 0, 13, 11, '#9d0208');                          // gold "MS" seal
+    } else {
+      circle(0, 8, 10, '#fff'); sparkle(0, 8, 9, '#ffb703');                                  // star tag
+    }
+  });
 }
 function drawCoal(it) { circle(it.x, it.y, it.size / 2, '#2b2d42'); circle(it.x - 5, it.y - 5, 4, '#555b6e'); }
-function overlay() { ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, H); }
 
-// ---------- MAIN LOOP (runs about 60 times a second) ----------
-function loop() {
-  ctx.clearRect(0, 0, W, H);
-  drawSnow(); drawGround();
-  if (state === 'play') update();
-  items.forEach(it => it.bad ? drawCoal(it) : drawPresent(it));
-  drawSanta(santa.x, santa.y);
-  pops.forEach(p => { text('+1', p.x, p.y - (30 - p.t), 22, '#ffd166'); p.t--; });
-  pops = pops.filter(p => p.t > 0);
-  if (flash > 0) { ctx.fillStyle = `rgba(255,0,0,${flash / 40})`; ctx.fillRect(0, 0, W, H); flash--; }
+// Rudolph: a reindeer head with a glowing red nose
+function drawRudolph(x, y, s = 1) {
+  placed(x, y, s, () => {
+    ctx.strokeStyle = '#c8a46a'; ctx.lineWidth = 4; ctx.lineCap = 'round';                  // antlers
+    for (const d of [-1, 1]) {
+      ctx.beginPath(); ctx.moveTo(d * 9, -14); ctx.lineTo(d * 14, -30); ctx.moveTo(d * 12, -22); ctx.lineTo(d * 22, -26);
+      ctx.moveTo(d * 14, -30); ctx.lineTo(d * 12, -38); ctx.stroke();
+    }
+    ctx.fillStyle = '#8d5a2b'; for (const d of [-1, 1]) { ctx.beginPath(); ctx.ellipse(d * 19, -7, 8, 5, d * 0.5, 0, Math.PI * 2); ctx.fill(); } // ears
+    ctx.fillStyle = '#a0693a'; ctx.beginPath(); ctx.ellipse(0, 0, 17, 19, 0, 0, Math.PI * 2); ctx.fill(); // head
+    ctx.fillStyle = '#d9a56e'; ctx.beginPath(); ctx.ellipse(0, 9, 11, 9, 0, 0, Math.PI * 2); ctx.fill();  // muzzle
+    for (const d of [-1, 1]) { circle(d * 7, -4, 4, '#fff'); circle(d * 7, -3, 2, '#000'); }              // eyes
+    ctx.save(); ctx.shadowColor = '#ff0000'; ctx.shadowBlur = 14 + Math.sin(frame / 5) * 5;               // glowing nose
+    circle(0, 8, 6.5, '#ff1f1f'); ctx.restore(); circle(-2, 6, 2, '#ffb3b3');
+  });
+}
+// Snowball: a fluffy white ball with a snowflake
+function drawSnowball(x, y, s = 1) {
+  placed(x, y, s, () => {
+    const g = ctx.createRadialGradient(-5, -5, 2, 0, 0, 19); g.addColorStop(0, '#fff'); g.addColorStop(1, '#a9d6ff');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, 18, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#5aa9e6'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.strokeStyle = '#5aa9e6'; ctx.lineWidth = 2;
+    for (let i = 0; i < 3; i++) { const a = i * Math.PI / 3; ctx.beginPath(); ctx.moveTo(Math.cos(a) * 10, Math.sin(a) * 10); ctx.lineTo(-Math.cos(a) * 10, -Math.sin(a) * 10); ctx.stroke(); }
+  });
+}
+// 2x badge: a golden coin
+function drawDouble(x, y, s = 1) {
+  placed(x, y, s, () => {
+    circle(0, 0, 19, '#ff9f1c'); circle(0, 0, 15, '#ffd166');
+    text('2x', 0, 7, 19, '#9d0208'); sparkle(-14, -14, 6 + Math.sin(frame / 6) * 2, '#fff');
+  });
+}
+// Santa bonus: a happy Santa face with a golden glow
+function drawSantaBonus(x, y, s = 1) {
+  placed(x, y, s, () => {
+    ctx.save(); ctx.shadowColor = '#ffd166'; ctx.shadowBlur = 16 + Math.sin(frame / 5) * 6; circle(0, 0, 21, '#ffd166'); ctx.restore();
+    circle(0, 0, 18, '#fff4d6'); circle(0, 2, 13, '#ffd6b8');
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(0, 5, 13, 0.1, Math.PI - 0.1); ctx.lineTo(0, 22); ctx.fill(); // beard
+    ctx.fillStyle = '#e63946'; ctx.beginPath(); ctx.moveTo(-14, -4); ctx.lineTo(14, -4); ctx.lineTo(0, -26); ctx.closePath(); ctx.fill(); // hat
+    ctx.fillStyle = '#fff'; ctx.fillRect(-15, -6, 30, 6); circle(0, -26, 4, '#fff');
+    circle(-5, 1, 1.8, '#000'); circle(5, 1, 1.8, '#000'); circle(0, 5, 2.5, '#e63946');
+  });
+}
 
+// The Grinch: my own grumpy green furry cartoon thief (dir = which way he's facing)
+function drawGrinch(x, y, s = 1, dir = 1) {
+  placed(x, y, s, () => {
+    ctx.scale(dir, 1);
+    const wig = Math.sin(frame / 5) * 3;
+    circle(-30, 16, 15, '#8d5a2b'); ctx.strokeStyle = '#5c3a1a'; ctx.lineWidth = 2; ctx.stroke();      // loot sack on his back
+    fuzzy(0, 28, 23, '#4c9a2a');                                                                        // furry body
+    ctx.strokeStyle = '#4c9a2a'; ctx.lineWidth = 9; ctx.lineCap = 'round';                              // grabby arms
+    ctx.beginPath(); ctx.moveTo(18, 20); ctx.lineTo(36, -4 + wig); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-18, 20); ctx.lineTo(-30, 0 - wig); ctx.stroke();
+    circle(36, -6 + wig, 7, '#6cc24a'); circle(-30, -2 - wig, 7, '#6cc24a');                            // hands
+    ctx.fillStyle = '#6cc24a'; for (const d of [-1, 1]) { ctx.beginPath(); ctx.moveTo(d * 20, -16); ctx.lineTo(d * 36, -34); ctx.lineTo(d * 26, -2); ctx.fill(); } // pointy ears
+    fuzzy(0, -8, 26, '#6cc24a');                                                                        // furry head
+    ctx.fillStyle = '#a6dd7a'; ctx.beginPath(); ctx.ellipse(0, 4, 15, 11, 0, 0, Math.PI * 2); ctx.fill(); // muzzle
+    for (const d of [-1, 1]) {
+      ctx.fillStyle = '#ffe66d'; ctx.beginPath(); ctx.ellipse(d * 10, -12, 7, 6, 0, 0, Math.PI * 2); ctx.fill(); // eyes
+      circle(d * 10 + 1, -11, 2.5, '#000');
+      ctx.strokeStyle = '#1b4d1b'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(d * 19, -24); ctx.lineTo(d * 3, -17); ctx.stroke(); // grumpy brows
+    }
+    ctx.strokeStyle = '#1b4d1b'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(-10, 12); ctx.quadraticCurveTo(0, 2, 10, 12); ctx.stroke(); // frown
+    circle(0, -1, 3, '#2f7d1f');                                                                        // nose
+  });
+}
+
+function drawItem(it) {
+  switch (it.type) {
+    case 'gift': drawGift(it, it.x, it.y, it.stolen ? it.size / 42 : 1); break;
+    case 'coal': drawCoal(it); break;
+    case 'rudolph': drawRudolph(it.x, it.y, 0.9); break;
+    case 'snow': drawSnowball(it.x, it.y); break;
+    case 'double': drawDouble(it.x, it.y); break;
+    case 'santa': drawSantaBonus(it.x, it.y); break;
+  }
+}
+// "Mouse Secrets" wordmark: big festive lettering with a candy-cane stripe and sparkles
+function drawLogo(cx, cy) {
+  ctx.font = 'bold 50px "Trebuchet MS", "Comic Sans MS", sans-serif'; ctx.textAlign = 'center';
+  const g = ctx.createLinearGradient(cx - 150, 0, cx + 150, 0); g.addColorStop(0, '#ff6b6b'); g.addColorStop(0.5, '#ffd166'); g.addColorStop(1, '#6bd6ff');
+  ctx.lineJoin = 'round'; ctx.lineWidth = 9; ctx.strokeStyle = '#7a0019'; ctx.strokeText('Mouse Secrets', cx, cy);
+  ctx.fillStyle = g; ctx.fillText('Mouse Secrets', cx, cy);
+  ctx.lineCap = 'round'; ctx.lineWidth = 7; ctx.strokeStyle = '#fff'; ctx.beginPath(); ctx.moveTo(cx - 150, cy + 16); ctx.lineTo(cx + 150, cy + 16); ctx.stroke();
+  ctx.strokeStyle = '#e63946'; ctx.setLineDash([12, 12]); ctx.beginPath(); ctx.moveTo(cx - 150, cy + 16); ctx.lineTo(cx + 150, cy + 16); ctx.stroke(); ctx.setLineDash([]);
+  sparkle(cx - 195, cy - 22, 11 + Math.sin(frame / 7) * 4, '#fff'); sparkle(cx + 196, cy - 30, 9 + Math.cos(frame / 6) * 4, '#ffd166');
+  sparkle(cx + 160, cy - 62, 7 + Math.sin(frame / 5) * 3, '#fff'); sparkle(cx - 160, cy + 38, 6 + Math.cos(frame / 8) * 3, '#ffd166');
+}
+// A small bar showing how much power-up time is left
+function timerPill(y, label, frac, color) {
+  ctx.fillStyle = 'rgba(0,0,0,0.45)'; roundRect(10, y, 128, 24, 12);
+  text(label, 18, y + 17, 13, '#fff', 'left');
+  ctx.fillStyle = color; roundRect(78, y + 6, 54 * frac, 12, 6);
+}
+function hud() {
   text('🎁 ' + score, 60, 40, 26);
   text('❤️'.repeat(Math.max(lives, 0)), W - 70, 40, 24);
   text(muted ? '🔇' : '🔊', W / 2, 40, 26); // tap here (or press M) to mute
+  let y = 62;
+  if (boost > 0) { timerPill(y, '🦌 Zoom', boost / BOOST_TIME, '#ff4d4d'); y += 28; }
+  if (doubleTime > 0) { timerPill(y, '⭐ 2x', doubleTime / DOUBLE_TIME, '#ffb703'); y += 28; }
+  if (shield) { ctx.fillStyle = 'rgba(0,0,0,0.45)'; roundRect(10, y, 128, 24, 12); text('❄️ Shield ready', 18, y + 17, 13, '#bfe6ff', 'left'); }
+}
+function overlay() { ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, H); }
 
-  if (state === 'start') {
-    overlay();
-    text("Santa's Present Catch", W / 2, 220, 34, '#ffd166');
-    text('Catch the presents 🎁', W / 2, 290, 22);
-    text('Dodge the coal ⚫', W / 2, 325, 22);
-    text('Move with mouse, finger, or ← →', W / 2, 370, 18);
-    text('Tap 🔊 to turn sound on or off', W / 2, 400, 16);
-    text('v2 with sound', W / 2, 600, 12, '#9ab');
-    text('Tap or press Space to start!', W / 2, 440, 24, '#8ef');
-  } else if (state === 'over') {
+function titleScreen() {
+  overlay();
+  drawLogo(W / 2, 120);
+  text('presents', W / 2, 168, 17, '#cde');
+  text("Santa's Present Catch", W / 2, 204, 30, '#ffd166');
+  const rows = [  // [icon drawer, what it does]
+    [x => drawGift({ size: 36, color: '#e63946', tag: 'ms' }, x, 250, 0.9), 'Catch gifts: +1 point'],
+    [x => { drawCoal({ x, y: 285, size: 30 }); }, 'Dodge coal: it costs a heart'],
+    [x => drawGrinch(x, 318, 0.42, 1), 'The Grinch steals gifts! Stay away'],
+    [x => drawRudolph(x, 357, 0.7), 'Rudolph: speed boost + wider sleigh'],
+    [x => drawSnowball(x, 392, 0.8), 'Snowball: shield blocks 1 hit'],
+    [x => drawDouble(x, 427, 0.75), '2x sleigh: double points'],
+    [x => drawSantaBonus(x, 462, 0.75), 'Santa: +5 bonus points!'],
+  ];
+  rows.forEach(([icon, label], i) => { icon(56); text(label, 92, 255 + i * 35, 16, '#fff', 'left'); });
+  text('Move with mouse, finger, or ← →', W / 2, 515, 16, '#cde');
+  text('Tap 🔊 to turn sound on or off', W / 2, 538, 14, '#cde');
+  text('Tap or press Space to start!', W / 2, 580, 24, '#8ef');
+  text('v1.5', W / 2, 620, 12, '#9ab');
+}
+
+// ---------- MAIN LOOP ----------
+// The game logic always runs 60 times a second, even on fast screens, so it plays the same everywhere
+let last = 0, acc = 0;
+function loop(now) {
+  acc += Math.min(100, now - last); last = now;
+  while (acc >= 1000 / 60) { acc -= 1000 / 60; stepEffects(); if (state === 'play') update(); }
+  frame++;
+
+  ctx.clearRect(0, 0, W, H);
+  drawSnow(); drawGround();
+  items.forEach(drawItem);
+  if (grinch) drawGrinch(grinch.x, grinch.y, 1, grinch.phase === 'out' ? -grinch.dir : grinch.dir);
+  drawSanta(santa.x, santa.y);
+  for (const s of sparks) { ctx.globalAlpha = s.t / 40; sparkle(s.x, s.y, 5, s.color); ctx.globalAlpha = 1; }
+  pops.forEach(p => text(p.txt, Math.max(70, Math.min(W - 70, p.x)), p.y - (p.max - p.t), p.size, p.color));
+  if (flash > 0) { ctx.fillStyle = `rgba(255,0,0,${flash / 40})`; ctx.fillRect(0, 0, W, H); }
+  hud();
+  if (grinchWarn > 0 && state === 'play') text('😠 The Grinch is sneaking in!', W / 2, 120, 22, '#9bff6b');
+
+  if (state === 'start') titleScreen();
+  else if (state === 'over') {
     overlay();
     text('Game Over!', W / 2, 240, 40, '#ffd166');
-    text('You caught ' + score + ' presents!', W / 2, 300, 24);
+    text('You scored ' + score + ' points!', W / 2, 300, 24);
     text('Best: ' + best, W / 2, 340, 22);
     text('Tap or press Space to play again', W / 2, 420, 20, '#8ef');
   }
   requestAnimationFrame(loop);
 }
-loop();
+requestAnimationFrame(loop);
 </script>
 </body>
 </html>
